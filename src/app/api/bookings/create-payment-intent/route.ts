@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/auth/session'
 import { prisma } from '@/lib/db/prisma'
-import { stripe, PLATFORM_FEE_PERCENT } from '@/lib/stripe/client'
+import { getStripeClient, PLATFORM_FEE_PERCENT } from '@/lib/stripe/client'
 import { z } from 'zod'
 
 const createPaymentIntentSchema = z.object({
@@ -66,6 +66,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Create payment intent
+    const stripe = getStripeClient()
     const amount = Math.round(padelSession.price * 100) // Convert to cents
 
     const paymentIntent = await stripe.paymentIntents.create({

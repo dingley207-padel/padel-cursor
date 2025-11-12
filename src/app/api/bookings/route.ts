@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db/prisma'
 import { requireAuth } from '@/lib/auth/session'
-import { stripe, PLATFORM_FEE_PERCENT } from '@/lib/stripe/client'
+import { getStripeClient, PLATFORM_FEE_PERCENT } from '@/lib/stripe/client'
 import { z } from 'zod'
 
 const createBookingSchema = z.object({
@@ -139,6 +139,7 @@ export async function POST(request: NextRequest) {
       let payment = null
       if (padelSession.price > 0 && paymentIntentId) {
         // Verify payment intent was successful
+        const stripe = getStripeClient()
         const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId)
 
         if (paymentIntent.status !== 'succeeded') {

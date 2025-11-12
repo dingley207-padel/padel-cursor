@@ -6,9 +6,9 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { OTPInput } from '@/components/ui/otp-input'
 import { validatePhoneNumber } from '@/lib/utils/phone'
-import { useState } from 'react'
+import { useState, Suspense } from 'react'
 
-export default function ResetPasswordPage() {
+function ResetPasswordContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const phoneNumber = searchParams.get('phone') || ''
@@ -108,6 +108,21 @@ export default function ResetPasswordPage() {
         </div>
       )}
     </div>
+  )
+}
+
+export default function ResetPasswordPage() {
+  return (
+    <Suspense fallback={
+      <div className="bg-white py-8 px-6 shadow rounded-lg">
+        <h3 className="text-2xl font-bold text-center mb-6">
+          Reset Password
+        </h3>
+        <p className="text-center text-gray-600">Loading...</p>
+      </div>
+    }>
+      <ResetPasswordContent />
+    </Suspense>
   )
 }
 

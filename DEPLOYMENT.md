@@ -28,8 +28,22 @@ NEXTAUTH_SECRET=your-generated-secret
 NEXTAUTH_URL=https://your-domain.vercel.app
 TWILIO_ACCOUNT_SID=your-twilio-account-sid
 TWILIO_AUTH_TOKEN=your-twilio-auth-token
-TWILIO_VERIFY_SERVICE_SID=your-verify-service-sid
 ```
+
+#### Twilio Configuration (Choose One Option)
+
+**Option 1: WhatsApp with Templates (Recommended)**
+```
+TWILIO_WHATSAPP_FROM=whatsapp:+14155238886
+TWILIO_CONTENT_SID=HXxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+**Option 2: Twilio Verify API (SMS or WhatsApp)**
+```
+TWILIO_VERIFY_SERVICE_SID=VAxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+**Note:** If both are set, WhatsApp templates will be used. WhatsApp templates allow custom message templates approved by WhatsApp.
 
 #### Optional Variables
 

@@ -112,13 +112,23 @@ export async function sendOTP(phoneNumber: string): Promise<{ success: boolean; 
     } else if (useVerifyAPI) {
       // Use Twilio Verify API (supports SMS or WhatsApp channel)
       const serviceSid = getVerifyServiceSid()
-      const channel = process.env.TWILIO_WHATSAPP_FROM ? 'whatsapp' : 'sms'
+      
+      // Use WhatsApp if available, otherwise SMS (but SMS might be disabled)
+      let channel = 'whatsapp'
+      if (!process.env.TWILIO_WHATSAPP_FROM) {
+        channel = 'sms'
+      }
+
+      // Format phone number for WhatsApp if using WhatsApp channel
+      const toNumber = channel === 'whatsapp' && !phoneNumber.startsWith('whatsapp:')
+        ? `whatsapp:${phoneNumber}`
+        : phoneNumber
 
       const verification = await twilioClient.verify.v2
         .services(serviceSid)
         .verifications
         .create({
-          to: phoneNumber,
+          to: toNumber,
           channel: channel,
         })
 

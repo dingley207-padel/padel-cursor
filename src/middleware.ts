@@ -1,13 +1,18 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
-import { auth } from '@/lib/auth'
+import { getToken } from 'next-auth/jwt'
 
 export async function middleware(request: NextRequest) {
-  const session = await auth()
+  // Use getToken which is lighter than importing the full auth function
+  // This avoids pulling in Prisma and other heavy dependencies
+  const token = await getToken({
+    req: request,
+    secret: process.env.NEXTAUTH_SECRET,
+  })
 
   // Protect dashboard routes
   if (request.nextUrl.pathname.startsWith('/dashboard')) {
-    if (!session?.user) {
+    if (!token) {
       const loginUrl = new URL('/login', request.url)
       loginUrl.searchParams.set('callbackUrl', request.nextUrl.pathname)
       return NextResponse.redirect(loginUrl)
@@ -15,11 +20,11 @@ export async function middleware(request: NextRequest) {
   }
 
   // Redirect authenticated users away from auth pages
-  if (session?.user && request.nextUrl.pathname.startsWith('/login')) {
+  if (token && request.nextUrl.pathname.startsWith('/login')) {
     return NextResponse.redirect(new URL('/dashboard', request.url))
   }
 
-  if (session?.user && request.nextUrl.pathname.startsWith('/signup')) {
+  if (token && request.nextUrl.pathname.startsWith('/signup')) {
     return NextResponse.redirect(new URL('/dashboard', request.url))
   }
 

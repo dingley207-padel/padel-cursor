@@ -1,28 +1,47 @@
 import twilio from 'twilio'
 
-if (!process.env.TWILIO_ACCOUNT_SID) {
-  throw new Error('TWILIO_ACCOUNT_SID is not set')
+// Lazy initialization to avoid errors during build time
+let client: twilio.Twilio | null = null
+let verifyServiceSid: string | null = null
+
+function getTwilioClient(): twilio.Twilio {
+  if (!process.env.TWILIO_ACCOUNT_SID) {
+    throw new Error('TWILIO_ACCOUNT_SID is not set')
+  }
+
+  if (!process.env.TWILIO_AUTH_TOKEN) {
+    throw new Error('TWILIO_AUTH_TOKEN is not set')
+  }
+
+  if (!client) {
+    client = twilio(
+      process.env.TWILIO_ACCOUNT_SID,
+      process.env.TWILIO_AUTH_TOKEN
+    )
+  }
+
+  return client
 }
 
-if (!process.env.TWILIO_AUTH_TOKEN) {
-  throw new Error('TWILIO_AUTH_TOKEN is not set')
+function getVerifyServiceSid(): string {
+  if (!process.env.TWILIO_VERIFY_SERVICE_SID) {
+    throw new Error('TWILIO_VERIFY_SERVICE_SID is not set')
+  }
+
+  if (!verifyServiceSid) {
+    verifyServiceSid = process.env.TWILIO_VERIFY_SERVICE_SID
+  }
+
+  return verifyServiceSid
 }
-
-if (!process.env.TWILIO_VERIFY_SERVICE_SID) {
-  throw new Error('TWILIO_VERIFY_SERVICE_SID is not set')
-}
-
-const client = twilio(
-  process.env.TWILIO_ACCOUNT_SID,
-  process.env.TWILIO_AUTH_TOKEN
-)
-
-const VERIFY_SERVICE_SID = process.env.TWILIO_VERIFY_SERVICE_SID
 
 export async function sendOTP(phoneNumber: string): Promise<{ success: boolean; message?: string }> {
   try {
-    const verification = await client.verify.v2
-      .services(VERIFY_SERVICE_SID)
+    const twilioClient = getTwilioClient()
+    const serviceSid = getVerifyServiceSid()
+
+    const verification = await twilioClient.verify.v2
+      .services(serviceSid)
       .verifications
       .create({
         to: phoneNumber,
@@ -47,8 +66,11 @@ export async function verifyOTP(
   code: string
 ): Promise<{ success: boolean; message?: string; valid: boolean }> {
   try {
-    const verificationCheck = await client.verify.v2
-      .services(VERIFY_SERVICE_SID)
+    const twilioClient = getTwilioClient()
+    const serviceSid = getVerifyServiceSid()
+
+    const verificationCheck = await twilioClient.verify.v2
+      .services(serviceSid)
       .verificationChecks
       .create({
         to: phoneNumber,

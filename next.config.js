@@ -1,7 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  swcMinify: true,
   // PWA Configuration
   // Note: Service worker will be registered manually
   // Security Headers

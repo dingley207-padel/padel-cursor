@@ -1,165 +1,105 @@
-# Quick Start Guide - See the App Working
+# Quick Start Checklist
 
-## Option 1: View on Vercel (Already Deployed) 🚀
+Follow these steps in order to get the app running:
 
-Your app is already deployed! You can view it at:
-- **Production URL**: Check your Vercel dashboard
-- Or visit: `https://your-project-name.vercel.app`
+## ✅ Step 1: Supabase Setup (5 minutes)
+- [ ] Go to https://supabase.com and create account
+- [ ] Create new project (note the project name)
+- [ ] Wait for database to be ready
+- [ ] Go to SQL Editor
+- [ ] Copy entire contents of `docs/database-schema.sql`
+- [ ] Paste and run in SQL Editor
+- [ ] Verify tables are created (check Table Editor)
 
-### To find your Vercel URL:
-1. Go to [vercel.com/dashboard](https://vercel.com/dashboard)
-2. Find your "Ross" project
-3. Click on it to see the deployment URL
+## ✅ Step 2: Get API Keys (10 minutes)
 
----
+### Supabase Keys
+- [ ] Go to Project Settings > API
+- [ ] Copy `Project URL` → `SUPABASE_URL`
+- [ ] Copy `anon public` key → `SUPABASE_ANON_KEY`
+- [ ] Copy `service_role` key → `SUPABASE_SERVICE_KEY` (keep secret!)
 
-## Option 2: Run Locally 💻
+### Stripe Keys (Test Mode)
+- [ ] Go to https://dashboard.stripe.com/test/apikeys
+- [ ] Copy `Secret key` → `STRIPE_SECRET_KEY`
+- [ ] Copy `Publishable key` → `STRIPE_PUBLISHABLE_KEY`
 
-### Step 1: Check Environment Variables
+### Twilio Keys
+- [ ] Go to https://console.twilio.com
+- [ ] Copy `Account SID` → `TWILIO_ACCOUNT_SID`
+- [ ] Copy `Auth Token` → `TWILIO_AUTH_TOKEN`
+- [ ] Get Verify Service SID → `TWILIO_VERIFY_SERVICE_SID`
+- [ ] Get WhatsApp number → `TWILIO_WHATSAPP_FROM`
 
-You need these environment variables. Check if they're set in Vercel:
+### JWT Secret
+- [ ] Generate: `openssl rand -base64 32`
+- [ ] Copy result → `JWT_SECRET`
 
-**Required:**
-- `DATABASE_URL` - PostgreSQL connection string
-- `NEXTAUTH_SECRET` - Secret key for sessions
-- `NEXTAUTH_URL` - Your app URL
-- `TWILIO_ACCOUNT_SID` - Twilio account ID
-- `TWILIO_AUTH_TOKEN` - Twilio auth token
-- `TWILIO_VERIFY_SERVICE_SID` - Twilio Verify service ID
-
-**For Payments (Optional but needed for booking):**
-- `STRIPE_SECRET_KEY` - Stripe secret key
-- `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` - Stripe publishable key
-- `STRIPE_PLATFORM_FEE_PERCENT` - Platform fee (default: 7.5)
-
-### Step 2: Pull Environment Variables from Vercel
-
+## ✅ Step 3: Configure Backend (2 minutes)
 ```bash
-# Install Vercel CLI if you haven't
-npm i -g vercel
-
-# Login to Vercel
-vercel login
-
-# Link your project
-vercel link
-
-# Pull environment variables
-vercel env pull .env.local
+cd backend
+cp .env.example .env
+# Edit .env and paste all your keys
 ```
 
-### Step 3: Run Database Migration
-
+## ✅ Step 4: Configure Mobile (1 minute)
 ```bash
-# Make sure DATABASE_URL is set in .env.local
-npx prisma migrate dev --name add_padel_features
+cd mobile
+# Create .env.local file
+echo "EXPO_PUBLIC_API_URL=http://localhost:3000" > .env.local
+echo "EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_xxx" >> .env.local
+# Replace pk_test_xxx with your actual Stripe publishable key
 ```
 
-### Step 4: Start Development Server
+## ✅ Step 5: Install & Run (3 minutes)
 
+### Terminal 1 - Backend
 ```bash
+cd backend
+npm install
 npm run dev
 ```
+✅ Should see: "Server running on port 3000"
 
-### Step 5: Open in Browser
+### Terminal 2 - Mobile
+```bash
+cd mobile
+npm install
+npm start
+```
+✅ Press `i` for iOS or `a` for Android
 
-Visit: **http://localhost:3000**
+## ✅ Step 6: Test It Works
+- [ ] Open app in simulator
+- [ ] See welcome screen
+- [ ] Try to register (will need Twilio configured for OTP)
 
----
+## ⚠️ Known Issues to Fix
 
-## Testing the App 🧪
+1. **Mobile screens are placeholders**
+   - Communities screen needs API integration
+   - Sessions screen needs API integration
+   - These are in `mobile/app/(tabs)/`
 
-### 1. **Sign Up / Login**
-- Go to `/signup` or `/login`
-- Enter your phone number
-- Enter the OTP code sent via Twilio
-- You'll be redirected to the dashboard
+2. **Twilio WhatsApp setup**
+   - Requires WhatsApp Business API approval
+   - For testing, you can use SMS instead temporarily
 
-### 2. **Create a Community** (Manager Role)
-- Go to `/dashboard/communities/new`
-- Fill in the form:
-  - Name: "Downtown Padel Club"
-  - Description: "Weekly padel sessions"
-  - Location: "123 Main St"
-- Click "Create Community"
+3. **Stripe test mode**
+   - Use test card: `4242 4242 4242 4242`
+   - Any future expiry date
+   - Any CVC
 
-### 3. **Create a Session**
-- Go to `/dashboard/sessions/new`
-- Fill in:
-  - Community: Select the community you created
-  - Title: "Evening Doubles"
-  - Date & Time: Pick a future date/time
-  - Price: $25 (or $0 for free)
-  - Max Players: 4
-- Click "Create Session"
+## 🚀 You're Ready!
 
-### 4. **Browse Sessions**
-- Go to `/dashboard/sessions`
-- See all available sessions
-- Click on a session to view details
-
-### 5. **Book a Session**
-- Click on a session from the list
-- Click "Book Session" or "Pay & Book"
-- For paid sessions: Enter payment details (use Stripe test card: 4242 4242 4242 4242)
-- Booking will be confirmed!
-
-### 6. **View Your Bookings**
-- Go to `/dashboard/bookings`
-- See all your confirmed bookings
-
----
-
-## Quick Test Without Full Setup
-
-If you just want to see the UI without database/payments:
-
-1. **Start the dev server** (it will show errors but UI loads):
-   ```bash
-   npm run dev
-   ```
-
-2. **View the pages** (they'll show errors but you can see the design):
-   - http://localhost:3000 - Home page
-   - http://localhost:3000/login - Login page
-   - http://localhost:3000/dashboard - Dashboard (will redirect to login)
-
----
-
-## Troubleshooting
-
-### "DATABASE_URL is not set"
-- Pull env vars from Vercel: `vercel env pull .env.local`
-- Or create `.env.local` manually with your database URL
-
-### "Migration failed"
-- Make sure your database is accessible
-- Check DATABASE_URL is correct
-- Try: `npx prisma db push` instead (for development)
-
-### "Stripe not configured"
-- Payments won't work, but you can still:
-  - Create communities
-  - Create sessions
-  - Book FREE sessions (price = $0)
-
-### "Can't create community/session"
-- You need MANAGER role
-- Update your user in the database:
-  ```sql
-  UPDATE users SET role = 'MANAGER' WHERE "phoneNumber" = 'your-phone-number';
-  ```
-
----
+Once backend is running and mobile app opens, you can:
+1. Start implementing the mobile screens
+2. Test authentication flow
+3. Build out the UI components
+4. Test payments with Stripe test cards
 
 ## Need Help?
 
-1. Check the deployment logs in Vercel
-2. Check browser console for errors
-3. Check terminal for server errors
-4. Verify all environment variables are set
-
----
-
-**The easiest way to see it working: Just visit your Vercel deployment URL!** 🎉
-
+- Check `NEXT_STEPS.md` for detailed guide
+- Check `docs/API.md` for API endpoints
+- Check `docs/DEPLOYMENT.md` for deployment

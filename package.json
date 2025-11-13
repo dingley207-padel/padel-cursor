@@ -1,5 +1,5 @@
 {
-  "name": "ross",
+  "name": "padel-cursor",
   "version": "1.0.0",
   "description": "Next.js PWA with Twilio OTP Authentication",
   "private": true,
@@ -18,15 +18,15 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dingley207-padel/Ross.git"
+    "url": "git+https://github.com/dingley207-padel/padel-cursor.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/dingley207-padel/Ross/issues"
+    "url": "https://github.com/dingley207-padel/padel-cursor/issues"
   },
-  "homepage": "https://github.com/dingley207-padel/Ross#readme",
+  "homepage": "https://github.com/dingley207-padel/padel-cursor#readme",
   "dependencies": {
     "@prisma/client": "^6.19.0",
     "@stripe/react-stripe-js": "^5.3.0",

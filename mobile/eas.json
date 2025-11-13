@@ -1,0 +1,36 @@
+{
+  "cli": {
+    "version": ">= 13.2.0"
+  },
+  "build": {
+    "production": {
+      "ios": {
+        "simulator": false,
+        "bundleIdentifier": "com.padelone.app",
+        "buildConfiguration": "Release"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://your-backend.railway.app"
+      }
+    },
+    "preview": {
+      "ios": {
+        "simulator": true,
+        "bundleIdentifier": "com.padelone.app.preview"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://your-backend.railway.app"
+      }
+    }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "appleId": "your-apple-id@example.com",
+        "ascAppId": "your-app-store-connect-app-id",
+        "appleTeamId": "your-apple-team-id"
+      }
+    }
+  }
+}
+

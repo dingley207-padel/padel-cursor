@@ -3,7 +3,7 @@ import Stripe from 'stripe';
 const stripeSecretKey = process.env.STRIPE_SECRET_KEY!;
 
 if (!stripeSecretKey) {
-  throw new Error('STRIPE_SECRET_KEY is not configured');
+  throw new Error('STRIPE_SECRET_KEY not configured');
 }
 
 export const stripe = new Stripe(stripeSecretKey, {
@@ -13,35 +13,35 @@ export const stripe = new Stripe(stripeSecretKey, {
 export interface CreatePaymentIntentParams {
   amount: number; // in cents
   currency?: string;
-  metadata: {
-    user_id: string;
-    session_id?: string;
-    community_id?: string;
-    type: 'session' | 'membership';
-  };
+  metadata?: Record<string, string>;
+  customerId?: string;
 }
 
-export async function createPaymentIntent(params: CreatePaymentIntentParams) {
-  const { amount, currency = 'aed', metadata } = params;
-
+export const createPaymentIntent = async (
+  params: CreatePaymentIntentParams
+) => {
   const paymentIntent = await stripe.paymentIntents.create({
-    amount,
-    currency,
-    metadata,
-    automatic_payment_methods: {
-      enabled: true,
-    },
+    amount: params.amount,
+    currency: params.currency || 'aed',
+    metadata: params.metadata || {},
+    ...(params.customerId && { customer: params.customerId }),
   });
 
   return paymentIntent;
-}
+};
 
-export async function refundPayment(paymentIntentId: string, amount?: number) {
-  const refund = await stripe.refunds.create({
+export const refundPayment = async (
+  paymentIntentId: string,
+  amount?: number
+) => {
+  const refundParams: Stripe.RefundCreateParams = {
     payment_intent: paymentIntentId,
-    amount: amount, // If not provided, full refund
-  });
+  };
 
+  if (amount) {
+    refundParams.amount = amount;
+  }
+
+  const refund = await stripe.refunds.create(refundParams);
   return refund;
-}
-
+};

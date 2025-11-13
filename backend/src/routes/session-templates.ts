@@ -1,34 +1,31 @@
 import { Router } from 'express';
-import { body, validationResult } from 'express-validator';
-import { supabase } from '../lib/supabase';
+import { body } from 'express-validator';
+import { supabase } from '../utils/supabase';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth';
+import { validate } from '../middleware/validation';
 
 const router = Router();
 
 // GET /api/session-templates - List templates
-router.get('/', authenticate, async (req: AuthRequest, res) => {
+router.get('/', authenticate, authorize('community_manager', 'super_admin'), async (req: AuthRequest, res, next) => {
   try {
     const { communityId } = req.query;
 
-    let query = supabase
-      .from('session_templates')
-      .select('*')
-      .order('created_at', { ascending: false });
+    let query = supabase.from('session_templates').select('*');
 
     if (communityId) {
       query = query.eq('community_id', communityId as string);
     }
 
-    const { data: templates, error } = await query;
+    const { data: templates, error } = await query.order('created_at', { ascending: false });
 
     if (error) {
-      return res.status(500).json({ error: 'Failed to fetch templates' });
+      throw error;
     }
 
-    res.json({ templates });
+    res.json({ templates: templates || [] });
   } catch (error: any) {
-    console.error('Error in GET /session-templates:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 });
 
@@ -37,20 +34,15 @@ router.post(
   '/',
   authenticate,
   authorize('community_manager', 'super_admin'),
-  [
-    body('community_id').notEmpty().withMessage('Community ID is required'),
+  validate([
+    body('community_id').isUUID().withMessage('Valid community ID is required'),
     body('title').trim().notEmpty().withMessage('Title is required'),
-    body('start_time').matches(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/).withMessage('Valid time is required'),
-    body('duration_minutes').isInt({ min: 1 }).withMessage('Duration is required'),
-    body('max_participants').isInt({ min: 1 }).withMessage('Max participants is required'),
-  ],
-  async (req: AuthRequest, res) => {
+    body('start_time').matches(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/).withMessage('Valid time format required'),
+    body('max_participants').isInt({ min: 1 }),
+    body('price').optional().isInt({ min: 0 }),
+  ]),
+  async (req: AuthRequest, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
       const {
         community_id,
         sub_community_id,
@@ -74,7 +66,7 @@ router.post(
           description,
           location,
           start_time,
-          duration_minutes,
+          duration_minutes: duration_minutes || 60,
           max_participants,
           price: price || 0,
           skill_level: skill_level || null,
@@ -85,13 +77,12 @@ router.post(
         .single();
 
       if (error) {
-        return res.status(500).json({ error: 'Failed to create template' });
+        throw error;
       }
 
       res.status(201).json({ template });
     } catch (error: any) {
-      console.error('Error in POST /session-templates:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
@@ -101,90 +92,93 @@ router.post(
   '/:id/publish',
   authenticate,
   authorize('community_manager', 'super_admin'),
-  [
-    body('start_date').isISO8601().withMessage('Start date is required'),
-    body('end_date').isISO8601().withMessage('End date is required'),
-    body('days_of_week').isArray().withMessage('Days of week is required'),
-  ],
-  async (req: AuthRequest, res) => {
+  validate([
+    body('startDate').isISO8601().withMessage('Valid start date is required'),
+    body('endDate').optional().isISO8601(),
+    body('recurrence').optional().isIn(['daily', 'weekly', 'biweekly']),
+    body('count').optional().isInt({ min: 1, max: 52 }),
+  ]),
+  async (req: AuthRequest, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
       const { id } = req.params;
-      const { start_date, end_date, days_of_week } = req.body;
+      const { startDate, endDate, recurrence = 'weekly', count = 8 } = req.body;
 
       // Get template
-      const { data: template } = await supabase
+      const { data: template, error: templateError } = await supabase
         .from('session_templates')
         .select('*')
         .eq('id', id)
         .single();
 
-      if (!template) {
+      if (templateError || !template) {
         return res.status(404).json({ error: 'Template not found' });
       }
 
-      // Generate sessions
-      const sessions = [];
-      const start = new Date(start_date);
-      const end = new Date(end_date);
-      const current = new Date(start);
+      // Calculate dates based on recurrence
+      const dates: string[] = [];
+      const start = new Date(startDate);
+      const end = endDate ? new Date(endDate) : null;
 
-      while (current <= end) {
-        const dayOfWeek = current.getDay(); // 0 = Sunday, 1 = Monday, etc.
-        if (days_of_week.includes(dayOfWeek)) {
-          const startTime = new Date(`${current.toISOString().split('T')[0]}T${template.start_time}`);
-          const endTime = new Date(startTime.getTime() + template.duration_minutes * 60000);
+      let currentDate = new Date(start);
+      let sessionCount = 0;
 
-          sessions.push({
-            community_id: template.community_id,
-            sub_community_id: template.sub_community_id,
-            title: template.title,
-            description: template.description,
-            location: template.location,
-            date: current.toISOString().split('T')[0],
-            start_time: template.start_time,
-            end_time: endTime.toTimeString().slice(0, 5),
-            duration_minutes: template.duration_minutes,
-            max_participants: template.max_participants,
-            current_participants: 0,
-            price: template.price,
-            skill_level: template.skill_level,
-            gender_restriction: template.gender_restriction,
-            status: 'upcoming',
-            created_by: req.userId!,
-          });
+      while (sessionCount < count && (!end || currentDate <= end)) {
+        dates.push(currentDate.toISOString().split('T')[0]);
+
+        // Calculate next date based on recurrence
+        if (recurrence === 'daily') {
+          currentDate.setDate(currentDate.getDate() + 1);
+        } else if (recurrence === 'weekly') {
+          currentDate.setDate(currentDate.getDate() + 7);
+        } else if (recurrence === 'biweekly') {
+          currentDate.setDate(currentDate.getDate() + 14);
         }
-        current.setDate(current.getDate() + 1);
+
+        sessionCount++;
       }
 
-      if (sessions.length === 0) {
-        return res.status(400).json({ error: 'No sessions to create' });
-      }
+      // Calculate end_time from start_time and duration
+      const [startHours, startMins] = template.start_time.split(':').map(Number);
+      const startMinutes = startHours * 60 + startMins;
+      const endMinutes = startMinutes + template.duration_minutes;
+      const endHours = Math.floor(endMinutes / 60);
+      const endMins = endMinutes % 60;
+      const end_time = `${endHours.toString().padStart(2, '0')}:${endMins.toString().padStart(2, '0')}`;
 
-      const { data: createdSessions, error } = await supabase
+      // Create sessions
+      const sessionsToInsert = dates.map((date) => ({
+        community_id: template.community_id,
+        sub_community_id: template.sub_community_id,
+        title: template.title,
+        description: template.description,
+        location: template.location,
+        date,
+        start_time: template.start_time,
+        end_time,
+        duration_minutes: template.duration_minutes,
+        max_participants: template.max_participants,
+        current_participants: 0,
+        price: template.price,
+        skill_level: template.skill_level,
+        gender_restriction: template.gender_restriction,
+        status: 'upcoming',
+        created_by: req.userId!,
+      }));
+
+      const { data: sessions, error: sessionsError } = await supabase
         .from('sessions')
-        .insert(sessions)
+        .insert(sessionsToInsert)
         .select();
 
-      if (error) {
-        return res.status(500).json({ error: 'Failed to create sessions' });
+      if (sessionsError) {
+        throw sessionsError;
       }
 
-      res.json({
-        success: true,
-        count: createdSessions.length,
-        sessions: createdSessions,
-      });
+      res.json({ sessions: sessions || [], count: sessions?.length || 0 });
     } catch (error: any) {
-      console.error('Error in POST /session-templates/:id/publish:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
 
 export default router;
-

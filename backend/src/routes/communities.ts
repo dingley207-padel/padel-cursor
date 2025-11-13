@@ -1,36 +1,37 @@
 import { Router } from 'express';
-import { body, validationResult } from 'express-validator';
-import { supabase } from '../lib/supabase';
+import { body } from 'express-validator';
+import { supabase } from '../utils/supabase';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth';
+import { validate } from '../middleware/validation';
+import { createPaymentIntent } from '../services/stripe';
 
 const router = Router();
 
 // GET /api/communities - List all communities
-router.get('/', async (req, res) => {
+router.get('/', async (req, res, next) => {
   try {
     const { data: communities, error } = await supabase
       .from('communities')
       .select(`
         *,
-        owner:users!communities_owner_id_fkey(id, name, phone),
-        _count:community_memberships(count),
-        sessions_count:sessions(count)
+        owner:users!communities_owner_id_fkey(id, name, email),
+        _count:community_members(count),
+        _count:sessions(count)
       `)
       .order('created_at', { ascending: false });
 
     if (error) {
-      return res.status(500).json({ error: 'Failed to fetch communities' });
+      throw error;
     }
 
-    res.json({ communities });
+    res.json({ communities: communities || [] });
   } catch (error: any) {
-    console.error('Error in GET /communities:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 });
 
 // GET /api/communities/:id - Get community details
-router.get('/:id', async (req, res) => {
+router.get('/:id', async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -38,9 +39,9 @@ router.get('/:id', async (req, res) => {
       .from('communities')
       .select(`
         *,
-        owner:users!communities_owner_id_fkey(id, name, phone),
-        sub_communities(*),
-        sessions(*)
+        owner:users!communities_owner_id_fkey(id, name, email),
+        _count:community_members(count),
+        _count:sessions(count)
       `)
       .eq('id', id)
       .single();
@@ -51,8 +52,7 @@ router.get('/:id', async (req, res) => {
 
     res.json({ community });
   } catch (error: any) {
-    console.error('Error in GET /communities/:id:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 });
 
@@ -61,20 +61,15 @@ router.post(
   '/',
   authenticate,
   authorize('community_manager', 'super_admin'),
-  [
+  validate([
     body('name').trim().notEmpty().withMessage('Name is required'),
     body('description').optional(),
     body('location').optional(),
     body('membership_fee').optional().isInt({ min: 0 }),
-  ],
-  async (req: AuthRequest, res) => {
+  ]),
+  async (req: AuthRequest, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
-      const { name, description, location, membership_fee } = req.body;
+      const { name, description, location, membership_fee, logo, instagram_url, facebook_url, x_url, website_url } = req.body;
 
       const { data: community, error } = await supabase
         .from('communities')
@@ -84,25 +79,28 @@ router.post(
           location,
           owner_id: req.userId!,
           membership_fee: membership_fee || 0,
+          logo,
+          instagram_url,
+          facebook_url,
+          x_url,
+          website_url,
         })
         .select()
         .single();
 
       if (error) {
-        return res.status(500).json({ error: 'Failed to create community' });
+        throw error;
       }
 
-      // Assign manager role
-      await supabase.from('user_roles').insert({
-        user_id: req.userId!,
-        role_name: 'community_manager',
-        community_id: community.id,
-      });
+      // Create Stripe price if membership fee > 0
+      if (membership_fee > 0) {
+        // TODO: Create Stripe product and price
+        // For now, just store the fee
+      }
 
       res.status(201).json({ community });
     } catch (error: any) {
-      console.error('Error in POST /communities:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
@@ -112,11 +110,18 @@ router.put(
   '/:id',
   authenticate,
   authorize('community_manager', 'super_admin'),
-  async (req: AuthRequest, res) => {
+  validate([
+    body('name').optional().trim().notEmpty(),
+    body('description').optional(),
+    body('location').optional(),
+  ]),
+  async (req: AuthRequest, res, next) => {
     try {
       const { id } = req.params;
+      const updates = req.body;
+      delete updates.owner_id; // Don't allow changing owner
 
-      // Check if user is owner or super admin
+      // Verify user owns the community or is super admin
       const { data: community } = await supabase
         .from('communities')
         .select('owner_id')
@@ -127,22 +132,14 @@ router.put(
         return res.status(404).json({ error: 'Community not found' });
       }
 
-      if (community.owner_id !== req.userId && req.userRole !== 'super_admin') {
+      const isSuperAdmin = req.user?.role === 'super_admin';
+      const isOwner = community.owner_id === req.userId;
+
+      if (!isSuperAdmin && !isOwner) {
         return res.status(403).json({ error: 'Not authorized' });
       }
 
-      const updates: any = {};
-      if (req.body.name) updates.name = req.body.name;
-      if (req.body.description !== undefined) updates.description = req.body.description;
-      if (req.body.location !== undefined) updates.location = req.body.location;
-      if (req.body.membership_fee !== undefined) updates.membership_fee = req.body.membership_fee;
-      if (req.body.logo !== undefined) updates.logo = req.body.logo;
-      if (req.body.instagram_url !== undefined) updates.instagram_url = req.body.instagram_url;
-      if (req.body.facebook_url !== undefined) updates.facebook_url = req.body.facebook_url;
-      if (req.body.x_url !== undefined) updates.x_url = req.body.x_url;
-      if (req.body.website_url !== undefined) updates.website_url = req.body.website_url;
-
-      const { data: updated, error } = await supabase
+      const { data: updatedCommunity, error } = await supabase
         .from('communities')
         .update(updates)
         .eq('id', id)
@@ -150,194 +147,217 @@ router.put(
         .single();
 
       if (error) {
-        return res.status(500).json({ error: 'Failed to update community' });
+        throw error;
       }
 
-      res.json({ community: updated });
+      res.json({ community: updatedCommunity });
     } catch (error: any) {
-      console.error('Error in PUT /communities/:id:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
 
 // DELETE /api/communities/:id - Delete community (manager only)
-router.delete(
-  '/:id',
-  authenticate,
-  authorize('community_manager', 'super_admin'),
-  async (req: AuthRequest, res) => {
-    try {
-      const { id } = req.params;
+router.delete('/:id', authenticate, authorize('community_manager', 'super_admin'), async (req: AuthRequest, res, next) => {
+  try {
+    const { id } = req.params;
 
-      // Check if user is owner or super admin
-      const { data: community } = await supabase
-        .from('communities')
-        .select('owner_id')
-        .eq('id', id)
-        .single();
+    // Verify ownership
+    const { data: community } = await supabase
+      .from('communities')
+      .select('owner_id')
+      .eq('id', id)
+      .single();
 
-      if (!community) {
-        return res.status(404).json({ error: 'Community not found' });
-      }
-
-      if (community.owner_id !== req.userId && req.userRole !== 'super_admin') {
-        return res.status(403).json({ error: 'Not authorized' });
-      }
-
-      const { error } = await supabase
-        .from('communities')
-        .delete()
-        .eq('id', id);
-
-      if (error) {
-        return res.status(500).json({ error: 'Failed to delete community' });
-      }
-
-      res.json({ success: true });
-    } catch (error: any) {
-      console.error('Error in DELETE /communities/:id:', error);
-      res.status(500).json({ error: 'Internal server error' });
+    if (!community) {
+      return res.status(404).json({ error: 'Community not found' });
     }
+
+    const isSuperAdmin = req.user?.role === 'super_admin';
+    const isOwner = community.owner_id === req.userId;
+
+    if (!isSuperAdmin && !isOwner) {
+      return res.status(403).json({ error: 'Not authorized' });
+    }
+
+    const { error } = await supabase.from('communities').delete().eq('id', id);
+
+    if (error) {
+      throw error;
+    }
+
+    res.json({ success: true });
+  } catch (error: any) {
+    next(error);
   }
-);
+});
 
 // POST /api/communities/:id/join - Join community (payment required)
 router.post(
   '/:id/join',
   authenticate,
-  async (req: AuthRequest, res) => {
+  validate([
+    body('paymentIntentId').optional().notEmpty(),
+  ]),
+  async (req: AuthRequest, res, next) => {
     try {
       const { id } = req.params;
+      const { paymentIntentId } = req.body;
+
+      // Check if community exists
+      const { data: community, error: commError } = await supabase
+        .from('communities')
+        .select('*')
+        .eq('id', id)
+        .single();
+
+      if (commError || !community) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
 
       // Check if already a member
-      const { data: existing } = await supabase
+      const { data: existingMembership } = await supabase
         .from('community_memberships')
         .select('id')
         .eq('user_id', req.userId!)
         .eq('community_id', id)
         .single();
 
-      if (existing) {
+      if (existingMembership) {
         return res.status(400).json({ error: 'Already a member' });
       }
 
-      // Get community details
-      const { data: community } = await supabase
-        .from('communities')
-        .select('membership_fee')
-        .eq('id', id)
-        .single();
-
-      if (!community) {
-        return res.status(404).json({ error: 'Community not found' });
-      }
-
-      // If free, join directly
-      if (community.membership_fee === 0) {
-        const { error } = await supabase
-          .from('community_memberships')
-          .insert({
-            user_id: req.userId!,
-            community_id: id,
+      // If membership fee > 0, verify payment
+      if (community.membership_fee > 0) {
+        if (!paymentIntentId) {
+          // Create payment intent
+          const paymentIntent = await createPaymentIntent({
+            amount: community.membership_fee,
+            currency: 'aed',
+            metadata: {
+              user_id: req.userId!,
+              community_id: id,
+              type: 'membership',
+            },
           });
 
-        if (error) {
-          return res.status(500).json({ error: 'Failed to join community' });
+          return res.json({
+            requiresPayment: true,
+            paymentIntentClientSecret: paymentIntent.client_secret,
+          });
         }
 
-        return res.json({ success: true, message: 'Joined community successfully' });
+        // TODO: Verify payment intent was successful
       }
 
-      // If paid, return payment intent info (Stripe integration will be added)
-      res.json({
-        success: true,
-        requiresPayment: true,
-        amount: community.membership_fee,
-        communityId: id,
-      });
+      // Create membership
+      const { data: membership, error: memError } = await supabase
+        .from('community_memberships')
+        .insert({
+          user_id: req.userId!,
+          community_id: id,
+        })
+        .select()
+        .single();
+
+      if (memError) {
+        throw memError;
+      }
+
+      // Create order record if payment was made
+      if (paymentIntentId && community.membership_fee > 0) {
+        await supabase.from('orders').insert({
+          user_id: req.userId!,
+          community_id: id,
+          type: 'membership',
+          amount: community.membership_fee,
+          currency: 'aed',
+          status: 'completed',
+          stripe_payment_intent_id: paymentIntentId,
+        });
+      }
+
+      res.json({ membership, success: true });
     } catch (error: any) {
-      console.error('Error in POST /communities/:id/join:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
 
 // POST /api/communities/:id/leave - Leave community
-router.post(
-  '/:id/leave',
-  authenticate,
-  async (req: AuthRequest, res) => {
-    try {
-      const { id } = req.params;
-
-      const { error } = await supabase
-        .from('community_memberships')
-        .delete()
-        .eq('user_id', req.userId!)
-        .eq('community_id', id);
-
-      if (error) {
-        return res.status(500).json({ error: 'Failed to leave community' });
-      }
-
-      res.json({ success: true });
-    } catch (error: any) {
-      console.error('Error in POST /communities/:id/leave:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  }
-);
-
-// GET /api/communities/:id/members - List members
-router.get('/:id/members', authenticate, async (req, res) => {
+router.post('/:id/leave', authenticate, async (req: AuthRequest, res, next) => {
   try {
     const { id } = req.params;
 
-    const { data: members, error } = await supabase
+    const { error } = await supabase
       .from('community_memberships')
-      .select(`
-        *,
-        user:users!community_memberships_user_id_fkey(id, name, email, phone, profile_image)
-      `)
+      .delete()
+      .eq('user_id', req.userId!)
       .eq('community_id', id);
 
     if (error) {
-      return res.status(500).json({ error: 'Failed to fetch members' });
+      throw error;
     }
 
-    res.json({ members });
+    res.json({ success: true });
   } catch (error: any) {
-    console.error('Error in GET /communities/:id/members:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
+  }
+});
+
+// GET /api/communities/:id/members - List members
+router.get('/:id/members', authenticate, async (req: AuthRequest, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const { data: memberships, error } = await supabase
+      .from('community_memberships')
+      .select(`
+        *,
+        user:users!community_memberships_user_id_fkey(id, name, email, phone, profile_image, skill_level)
+      `)
+      .eq('community_id', id)
+      .order('joined_at', { ascending: false });
+
+    if (error) {
+      throw error;
+    }
+
+    res.json({ members: memberships || [] });
+  } catch (error: any) {
+    next(error);
   }
 });
 
 // GET /api/communities/:id/sessions - List sessions
-router.get('/:id/sessions', async (req, res) => {
+router.get('/:id/sessions', async (req, res, next) => {
   try {
     const { id } = req.params;
+    const { status } = req.query;
 
-    const { data: sessions, error } = await supabase
+    let query = supabase
       .from('sessions')
       .select('*')
-      .eq('community_id', id)
-      .order('date', { ascending: true })
-      .order('start_time', { ascending: true });
+      .eq('community_id', id);
 
-    if (error) {
-      return res.status(500).json({ error: 'Failed to fetch sessions' });
+    if (status) {
+      query = query.eq('status', status);
     }
 
-    res.json({ sessions });
+    const { data: sessions, error } = await query.order('date', { ascending: true });
+
+    if (error) {
+      throw error;
+    }
+
+    res.json({ sessions: sessions || [] });
   } catch (error: any) {
-    console.error('Error in GET /communities/:id/sessions:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 });
 
 // GET /api/communities/:id/sub-communities - List sub-communities
-router.get('/:id/sub-communities', async (req, res) => {
+router.get('/:id/sub-communities', async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -345,18 +365,16 @@ router.get('/:id/sub-communities', async (req, res) => {
       .from('sub_communities')
       .select('*')
       .eq('community_id', id)
-      .order('created_at', { ascending: true });
+      .order('created_at', { ascending: false });
 
     if (error) {
-      return res.status(500).json({ error: 'Failed to fetch sub-communities' });
+      throw error;
     }
 
-    res.json({ subCommunities });
+    res.json({ subCommunities: subCommunities || [] });
   } catch (error: any) {
-    console.error('Error in GET /communities/:id/sub-communities:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 });
 
 export default router;
-

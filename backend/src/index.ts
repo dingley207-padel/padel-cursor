@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import { errorHandler } from './middleware/errorHandler';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 
 dotenv.config();
 
@@ -26,26 +26,25 @@ app.get('/health', (req, res) => {
 // API routes
 import authRoutes from './routes/auth';
 import communityRoutes from './routes/communities';
-import sessionRoutes from './routes/sessions';
-import paymentRoutes from './routes/payments';
-import chatRoutes from './routes/chat';
-import templateRoutes from './routes/session-templates';
 app.use('/api/auth', authRoutes);
 app.use('/api/communities', communityRoutes);
+import sessionRoutes from './routes/sessions';
+import chatRoutes from './routes/chat';
+import templateRoutes from './routes/session-templates';
+import announcementRoutes from './routes/announcements';
+import friendshipRoutes from './routes/friendships';
 app.use('/api/sessions', sessionRoutes);
-app.use('/api/payments', paymentRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/session-templates', templateRoutes);
-
-// 404 handler
-app.use((req, res) => {
-  res.status(404).json({ error: 'Route not found' });
-});
+app.use('/api/announcements', announcementRoutes);
+app.use('/api/friendships', friendshipRoutes);
 
 // Error handling middleware (must be last)
+app.use(notFoundHandler);
 app.use(errorHandler);
 
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
+  console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
 });
 

@@ -1,29 +1,34 @@
 import { Router } from 'express';
-import { body, validationResult } from 'express-validator';
-import { supabase } from '../lib/supabase';
+import { body } from 'express-validator';
+import { supabase } from '../utils/supabase';
 import { hashPassword, comparePassword } from '../utils/password';
 import { generateToken } from '../utils/jwt';
-import { sendOTP, verifyOTP } from '../services/twilio';
-import { authenticate, AuthRequest } from '../middleware/auth';
+import { sendWhatsAppOTP, verifyOTP } from '../services/twilio';
+import { authenticate } from '../middleware/auth';
+import { validate } from '../middleware/validation';
 
 const router = Router();
+
+// Generate 6-digit OTP
+function generateOTPCode(): string {
+  return Math.floor(100000 + Math.random() * 900000).toString();
+}
 
 // POST /api/auth/register - Create pending registration
 router.post(
   '/register',
-  [
+  validate([
     body('name').trim().notEmpty().withMessage('Name is required'),
     body('email').isEmail().withMessage('Valid email is required'),
-    body('phone').matches(/^\+[1-9]\d{1,14}$/).withMessage('Valid phone number is required (E.164 format)'),
-    body('password').isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
-  ],
-  async (req, res) => {
+    body('phone')
+      .matches(/^\+?[1-9]\d{1,14}$/)
+      .withMessage('Valid phone number is required'),
+    body('password')
+      .isLength({ min: 8 })
+      .withMessage('Password must be at least 8 characters'),
+  ]),
+  async (req, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
       const { name, email, phone, password } = req.body;
 
       // Check if user already exists
@@ -40,7 +45,7 @@ router.post(
       // Hash password
       const passwordHash = await hashPassword(password);
 
-      // Store pending registration
+      // Create pending registration
       const { data: pendingReg, error } = await supabase
         .from('pending_registrations')
         .insert({
@@ -53,18 +58,16 @@ router.post(
         .single();
 
       if (error) {
-        console.error('Error creating pending registration:', error);
-        return res.status(500).json({ error: 'Failed to create registration' });
+        throw error;
       }
 
-      res.json({ 
-        success: true, 
+      res.json({
+        success: true,
         message: 'Registration pending. Please verify OTP.',
         pendingRegistrationId: pendingReg.id,
       });
     } catch (error: any) {
-      console.error('Error in register:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
@@ -72,28 +75,46 @@ router.post(
 // POST /api/auth/send-otp - Send WhatsApp OTP
 router.post(
   '/send-otp',
-  [
-    body('phoneNumber').matches(/^\+[1-9]\d{1,14}$/).withMessage('Valid phone number is required'),
-  ],
-  async (req, res) => {
+  validate([
+    body('phone')
+      .matches(/^\+?[1-9]\d{1,14}$/)
+      .withMessage('Valid phone number is required'),
+  ]),
+  async (req, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
+      const { phone } = req.body;
+
+      // Generate OTP
+      const otpCode = generateOTPCode();
+      const expiresAt = new Date();
+      expiresAt.setMinutes(expiresAt.getMinutes() + 10); // 10 minutes expiry
+
+      // Store OTP in database
+      const { error: otpError } = await supabase.from('otp_codes').insert({
+        identifier: phone,
+        code: otpCode, // In production, hash this
+        expires_at: expiresAt.toISOString(),
+      });
+
+      if (otpError) {
+        throw otpError;
       }
 
-      const { phoneNumber } = req.body;
-
-      const result = await sendOTP(phoneNumber);
+      // Send OTP via WhatsApp
+      const result = await sendWhatsAppOTP(phone, otpCode);
 
       if (!result.success) {
-        return res.status(500).json({ error: result.message || 'Failed to send OTP' });
+        return res.status(500).json({
+          error: result.message || 'Failed to send OTP',
+        });
       }
 
-      res.json({ success: true, message: 'OTP sent successfully' });
+      res.json({
+        success: true,
+        message: 'OTP sent successfully',
+      });
     } catch (error: any) {
-      console.error('Error in send-otp:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
@@ -101,55 +122,68 @@ router.post(
 // POST /api/auth/verify-registration - Verify OTP and create user
 router.post(
   '/verify-registration',
-  [
-    body('phoneNumber').matches(/^\+[1-9]\d{1,14}$/).withMessage('Valid phone number is required'),
-    body('code').isLength({ min: 6, max: 6 }).withMessage('OTP code must be 6 digits'),
-  ],
-  async (req, res) => {
+  validate([
+    body('phone')
+      .matches(/^\+?[1-9]\d{1,14}$/)
+      .withMessage('Valid phone number is required'),
+    body('code').isLength({ min: 6, max: 6 }).withMessage('OTP code is required'),
+  ]),
+  async (req, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
-      const { phoneNumber, code } = req.body;
+      const { phone, code } = req.body;
 
       // Verify OTP
-      const isValid = await verifyOTP(phoneNumber, code);
-      if (!isValid) {
-        return res.status(400).json({ error: 'Invalid or expired OTP' });
-      }
-
-      // Get pending registration
-      const { data: pendingReg, error: fetchError } = await supabase
-        .from('pending_registrations')
+      const { data: otpRecord, error: otpError } = await supabase
+        .from('otp_codes')
         .select('*')
-        .eq('phone', phoneNumber)
+        .eq('identifier', phone)
+        .eq('code', code)
+        .gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: false })
         .limit(1)
         .single();
 
-      if (fetchError || !pendingReg) {
-        return res.status(400).json({ error: 'Pending registration not found' });
+      if (otpError || !otpRecord) {
+        return res.status(400).json({ error: 'Invalid or expired OTP' });
+      }
+
+      // Get pending registration
+      const { data: pendingReg, error: regError } = await supabase
+        .from('pending_registrations')
+        .select('*')
+        .eq('phone', phone)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .single();
+
+      if (regError || !pendingReg) {
+        return res.status(400).json({ error: 'Registration not found' });
       }
 
       // Create user
-      const { data: user, error: createError } = await supabase
+      const { data: user, error: userError } = await supabase
         .from('users')
         .insert({
           email: pendingReg.email,
           phone: pendingReg.phone,
           name: pendingReg.name,
           password_hash: pendingReg.password_hash,
+          role: 'member',
           otp_verified: true,
         })
         .select()
         .single();
 
-      if (createError) {
-        console.error('Error creating user:', createError);
-        return res.status(500).json({ error: 'Failed to create user' });
+      if (userError) {
+        throw userError;
       }
+
+      // Create default member role
+      await supabase.from('user_roles').insert({
+        user_id: user.id,
+        role_name: 'member',
+        community_id: null,
+      });
 
       // Delete pending registration
       await supabase
@@ -160,23 +194,18 @@ router.post(
       // Generate JWT token
       const token = generateToken({
         userId: user.id,
-        role: user.role,
+        email: user.email,
       });
 
+      // Return user without password_hash
+      const { password_hash, ...userWithoutPassword } = user;
+
       res.json({
-        success: true,
         token,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          phone: user.phone,
-          role: user.role,
-        },
+        user: userWithoutPassword,
       });
     } catch (error: any) {
-      console.error('Error in verify-registration:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
@@ -184,17 +213,14 @@ router.post(
 // POST /api/auth/login - Login with email/phone + password
 router.post(
   '/login',
-  [
-    body('identifier').notEmpty().withMessage('Email or phone is required'),
+  validate([
+    body('identifier')
+      .notEmpty()
+      .withMessage('Email or phone is required'),
     body('password').notEmpty().withMessage('Password is required'),
-  ],
-  async (req, res) => {
+  ]),
+  async (req, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
       const { identifier, password } = req.body;
 
       // Find user by email or phone
@@ -217,23 +243,27 @@ router.post(
       // Generate JWT token
       const token = generateToken({
         userId: user.id,
-        role: user.role,
+        email: user.email,
       });
 
+      // Get user roles
+      const { data: roles } = await supabase
+        .from('user_roles')
+        .select('*')
+        .eq('user_id', user.id);
+
+      // Return user without password_hash
+      const { password_hash, ...userWithoutPassword } = user;
+
       res.json({
-        success: true,
         token,
         user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          phone: user.phone,
-          role: user.role,
+          ...userWithoutPassword,
+          roles: roles || [],
         },
       });
     } catch (error: any) {
-      console.error('Error in login:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
@@ -241,16 +271,13 @@ router.post(
 // POST /api/auth/forgot-password - Request password reset
 router.post(
   '/forgot-password',
-  [
-    body('identifier').notEmpty().withMessage('Email or phone is required'),
-  ],
-  async (req, res) => {
+  validate([
+    body('identifier')
+      .notEmpty()
+      .withMessage('Email or phone is required'),
+  ]),
+  async (req, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
       const { identifier } = req.body;
 
       // Find user
@@ -262,19 +289,31 @@ router.post(
 
       if (!user) {
         // Don't reveal if user exists
-        return res.json({ success: true, message: 'If user exists, OTP will be sent' });
+        return res.json({
+          success: true,
+          message: 'If account exists, OTP has been sent',
+        });
       }
 
-      // Send OTP
-      const result = await sendOTP(user.phone);
-      if (!result.success) {
-        return res.status(500).json({ error: result.message || 'Failed to send OTP' });
-      }
+      // Generate and send OTP
+      const otpCode = generateOTPCode();
+      const expiresAt = new Date();
+      expiresAt.setMinutes(expiresAt.getMinutes() + 10);
 
-      res.json({ success: true, message: 'OTP sent successfully' });
+      await supabase.from('otp_codes').insert({
+        identifier: user.phone,
+        code: otpCode,
+        expires_at: expiresAt.toISOString(),
+      });
+
+      await sendWhatsAppOTP(user.phone, otpCode);
+
+      res.json({
+        success: true,
+        message: 'If account exists, OTP has been sent',
+      });
     } catch (error: any) {
-      console.error('Error in forgot-password:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
@@ -282,63 +321,72 @@ router.post(
 // POST /api/auth/reset-password - Reset password with OTP
 router.post(
   '/reset-password',
-  [
-    body('identifier').notEmpty().withMessage('Email or phone is required'),
-    body('code').isLength({ min: 6, max: 6 }).withMessage('OTP code must be 6 digits'),
-    body('newPassword').isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
-  ],
-  async (req, res) => {
+  validate([
+    body('phone')
+      .matches(/^\+?[1-9]\d{1,14}$/)
+      .withMessage('Valid phone number is required'),
+    body('code').isLength({ min: 6, max: 6 }).withMessage('OTP code is required'),
+    body('password')
+      .isLength({ min: 8 })
+      .withMessage('Password must be at least 8 characters'),
+  ]),
+  async (req, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
-      const { identifier, code, newPassword } = req.body;
-
-      // Find user
-      const { data: user, error: userError } = await supabase
-        .from('users')
-        .select('phone')
-        .or(`email.eq.${identifier},phone.eq.${identifier}`)
-        .single();
-
-      if (userError || !user) {
-        return res.status(400).json({ error: 'User not found' });
-      }
+      const { phone, code, password } = req.body;
 
       // Verify OTP
-      const isValid = await verifyOTP(user.phone, code);
-      if (!isValid) {
+      const { data: otpRecord } = await supabase
+        .from('otp_codes')
+        .select('*')
+        .eq('identifier', phone)
+        .eq('code', code)
+        .gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .single();
+
+      if (!otpRecord) {
         return res.status(400).json({ error: 'Invalid or expired OTP' });
       }
 
       // Update password
-      const passwordHash = await hashPassword(newPassword);
-      const { error: updateError } = await supabase
+      const passwordHash = await hashPassword(password);
+      const { data: user, error } = await supabase
         .from('users')
         .update({ password_hash: passwordHash })
-        .eq('id', user.id);
+        .eq('phone', phone)
+        .select()
+        .single();
 
-      if (updateError) {
-        return res.status(500).json({ error: 'Failed to update password' });
+      if (error || !user) {
+        return res.status(400).json({ error: 'Failed to reset password' });
       }
 
-      res.json({ success: true, message: 'Password reset successfully' });
+      // Generate new token
+      const token = generateToken({
+        userId: user.id,
+        email: user.email,
+      });
+
+      const { password_hash, ...userWithoutPassword } = user;
+
+      res.json({
+        token,
+        user: userWithoutPassword,
+      });
     } catch (error: any) {
-      console.error('Error in reset-password:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
 
 // GET /api/auth/me - Get current user
-router.get('/me', authenticate, async (req: AuthRequest, res) => {
+router.get('/me', authenticate, async (req: any, res, next) => {
   try {
     const { data: user, error } = await supabase
       .from('users')
-      .select('id, email, name, phone, role, profile_image, location, skill_level, gender, otp_verified, created_at')
-      .eq('id', req.userId!)
+      .select('*')
+      .eq('id', req.userId)
       .single();
 
     if (error || !user) {
@@ -349,17 +397,18 @@ router.get('/me', authenticate, async (req: AuthRequest, res) => {
     const { data: roles } = await supabase
       .from('user_roles')
       .select('*')
-      .eq('user_id', req.userId!);
+      .eq('user_id', user.id);
+
+    const { password_hash, ...userWithoutPassword } = user;
 
     res.json({
       user: {
-        ...user,
+        ...userWithoutPassword,
         roles: roles || [],
       },
     });
   } catch (error: any) {
-    console.error('Error in /me:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 });
 
@@ -367,42 +416,37 @@ router.get('/me', authenticate, async (req: AuthRequest, res) => {
 router.put(
   '/profile',
   authenticate,
-  [
+  validate([
     body('name').optional().trim().notEmpty(),
     body('email').optional().isEmail(),
-    body('location').optional().trim(),
+    body('phone')
+      .optional()
+      .matches(/^\+?[1-9]\d{1,14}$/),
+    body('location').optional(),
     body('skill_level').optional().isIn(['beginner', 'intermediate', 'advanced']),
     body('gender').optional().isIn(['male', 'female', 'prefer_not_to_say']),
-  ],
-  async (req: AuthRequest, res) => {
+  ]),
+  async (req: any, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
-      const updates: any = {};
-      if (req.body.name) updates.name = req.body.name;
-      if (req.body.email) updates.email = req.body.email;
-      if (req.body.location !== undefined) updates.location = req.body.location;
-      if (req.body.skill_level) updates.skill_level = req.body.skill_level;
-      if (req.body.gender) updates.gender = req.body.gender;
+      const updates = req.body;
+      delete updates.password; // Don't allow password update here
 
       const { data: user, error } = await supabase
         .from('users')
         .update(updates)
-        .eq('id', req.userId!)
+        .eq('id', req.userId)
         .select()
         .single();
 
-      if (error) {
-        return res.status(500).json({ error: 'Failed to update profile' });
+      if (error || !user) {
+        throw error || new Error('Failed to update profile');
       }
 
-      res.json({ user });
+      const { password_hash, ...userWithoutPassword } = user;
+
+      res.json({ user: userWithoutPassword });
     } catch (error: any) {
-      console.error('Error in /profile:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
@@ -411,41 +455,33 @@ router.put(
 router.post(
   '/push-token',
   authenticate,
-  [
-    body('token').notEmpty().withMessage('Push token is required'),
-  ],
-  async (req: AuthRequest, res) => {
+  validate([body('token').notEmpty().withMessage('Token is required')]),
+  async (req: any, res, next) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
       const { token, deviceType } = req.body;
 
       // Upsert push token
-      const { error } = await supabase
-        .from('push_tokens')
-        .upsert({
-          user_id: req.userId!,
+      const { error } = await supabase.from('push_tokens').upsert(
+        {
+          user_id: req.userId,
           token,
-          device_type: deviceType || null,
+          device_type: deviceType || 'ios',
           updated_at: new Date().toISOString(),
-        }, {
+        },
+        {
           onConflict: 'token',
-        });
+        }
+      );
 
       if (error) {
-        return res.status(500).json({ error: 'Failed to save push token' });
+        throw error;
       }
 
       res.json({ success: true });
     } catch (error: any) {
-      console.error('Error in /push-token:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      next(error);
     }
   }
 );
 
 export default router;
-
